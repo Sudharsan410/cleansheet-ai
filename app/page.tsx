@@ -10,6 +10,7 @@ import { DataTable } from "@/components/DataTable";
 import {
   autoMapHeaders,
   cleanCsvData,
+  type DefaultPhoneCountry,
   type RowValidationFlags,
 } from "@/lib/csvCleaner";
 import {
@@ -31,6 +32,8 @@ export default function Home() {
     Record<string, string>
   >({});
   const [deduplicate, setDeduplicate] = useState<boolean>(true);
+  const [defaultCountry, setDefaultCountry] =
+    useState<DefaultPhoneCountry>("US");
 
   const [cleanedRows, setCleanedRows] = useState<CsvRow[]>([]);
   const [cleanedColumns, setCleanedColumns] = useState<string[]>([]);
@@ -42,6 +45,8 @@ export default function Home() {
     cleanedCount: number;
     duplicatesRemoved: number;
     invalidEmailCount: number;
+    invalidPhoneCount: number;
+    invalidDateCount: number;
     durationMs: number;
   } | null>(null);
 
@@ -134,6 +139,7 @@ export default function Home() {
       targetColumns: activeTargetColumns,
       columnMapping: effectiveColumnMapping,
       deduplicate,
+      defaultCountry,
     });
 
     setCleanedRows(result.cleanedRows);
@@ -144,6 +150,8 @@ export default function Home() {
       cleanedCount: result.cleanedRows.length,
       duplicatesRemoved: result.duplicatesRemoved,
       invalidEmailCount: result.invalidEmailCount,
+      invalidPhoneCount: result.invalidPhoneCount,
+      invalidDateCount: result.invalidDateCount,
       durationMs: result.durationMs,
     });
   };
@@ -189,6 +197,8 @@ export default function Home() {
               targetColumnCount={activeTargetColumns.length}
               deduplicate={deduplicate}
               onDeduplicateChange={setDeduplicate}
+              defaultCountry={defaultCountry}
+              onDefaultCountryChange={setDefaultCountry}
               onStartCleaning={handleStartCleaning}
             />
           </aside>
@@ -243,6 +253,8 @@ export default function Home() {
                 cleanedColumns={cleanedColumns}
                 duplicatesRemoved={lastStats?.duplicatesRemoved ?? 0}
                 invalidEmailCount={lastStats?.invalidEmailCount ?? 0}
+                invalidPhoneCount={lastStats?.invalidPhoneCount ?? 0}
+                invalidDateCount={lastStats?.invalidDateCount ?? 0}
                 durationMs={lastStats?.durationMs ?? 0}
                 rowFlags={rowFlags}
               />

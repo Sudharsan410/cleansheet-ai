@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertCircle } from "lucide-react";
-import type { RowValidationFlags } from "@/lib/csvCleaner";
+import type { CellIssueReason, RowValidationFlags } from "@/lib/csvCleaner";
 import type { CsvRow } from "@/lib/types";
 
 interface DataTableProps {
@@ -13,6 +13,12 @@ interface DataTableProps {
   rowFlags?: Record<number, RowValidationFlags>;
   emptyMessage?: string;
 }
+
+const ISSUE_LABELS: Record<CellIssueReason, string> = {
+  invalid_email: "Invalid email",
+  invalid_phone: "Invalid phone",
+  invalid_date: "Invalid date",
+};
 
 export function DataTable({
   columns,
@@ -72,34 +78,34 @@ export function DataTable({
                   </td>
                   {columns.map((column) => {
                     const value = row[column] ?? "";
-                    const isInvalidEmail =
-                      isCleaned &&
-                      Boolean(flags?.invalidEmailColumns.includes(column));
+                    const cellIssue = isCleaned ? flags?.[column] : undefined;
 
                     return (
                       <td
                         key={column}
-                        className={`max-w-[230px] truncate whitespace-nowrap border-r border-zinc-100 px-3 py-1.5 last:border-r-0 ${
-                          isInvalidEmail
+                        className={`max-w-[240px] truncate whitespace-nowrap border-r border-zinc-100 px-3 py-1.5 last:border-r-0 ${
+                          cellIssue
                             ? "bg-rose-50/70 text-rose-800"
                             : "text-zinc-700"
                         }`}
                         title={
-                          isInvalidEmail
-                            ? `${value} (Invalid email format)`
+                          cellIssue
+                            ? `${ISSUE_LABELS[cellIssue.reason]} (cleared from "${cellIssue.rawValue}")`
                             : value
                         }
                       >
-                        {value === "" ? (
-                          <span className="text-zinc-300">—</span>
-                        ) : isInvalidEmail ? (
+                        {cellIssue ? (
                           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-rose-700">
                             <AlertCircle className="h-3 w-3 shrink-0 text-rose-600" />
-                            <span className="truncate">{value}</span>
                             <span className="rounded border border-rose-200 bg-white px-1 py-px font-sans text-[10px] font-medium text-rose-700">
-                              Invalid
+                              {ISSUE_LABELS[cellIssue.reason]}
+                            </span>
+                            <span className="truncate text-rose-400 line-through">
+                              {cellIssue.rawValue}
                             </span>
                           </span>
+                        ) : value === "" ? (
+                          <span className="text-zinc-300">—</span>
                         ) : (
                           <span
                             className={

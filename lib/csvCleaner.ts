@@ -3,19 +3,28 @@ import {
   isSupportedCountry,
   parsePhoneNumberFromString,
   type CountryCode,
+  type PhoneNumber,
 } from "libphonenumber-js";
 import type { CsvRow } from "@/lib/types";
+
+export type DefaultPhoneCountry = CountryCode | "NONE";
 
 export interface CleanCsvOptions {
   rows: CsvRow[];
   targetColumns: string[];
   columnMapping?: Record<string, string>;
   deduplicate?: boolean;
+  defaultCountry?: DefaultPhoneCountry;
 }
 
-export interface RowValidationFlags {
-  invalidEmailColumns: string[];
+export type CellIssueReason = "invalid_email" | "invalid_phone" | "invalid_date";
+
+export interface CellIssue {
+  reason: CellIssueReason;
+  rawValue: string;
 }
+
+export type RowValidationFlags = Record<string, CellIssue>;
 
 export interface CleanCsvResult {
   cleanedRows: CsvRow[];
@@ -24,11 +33,26 @@ export interface CleanCsvResult {
   columnMapping: Record<string, string>;
   duplicatesRemoved: number;
   invalidEmailCount: number;
+  invalidPhoneCount: number;
+  invalidDateCount: number;
   rowFlags: Record<number, RowValidationFlags>;
   durationMs: number;
 }
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const PLACEHOLDER_VALUES = new Set([
+  "-",
+  "--",
+  "---",
+  "—",
+  "n/a",
+  "na",
+  "n.a.",
+  "none",
+  "null",
+  "nil",
+  "tbd",
+  "unknown",
+]);
 
 const HEADER_SYNONYMS: Record<string, string[]> = {
   first_name: [
@@ -216,8 +240,6 @@ const COUNTRY_NAME_TO_ISO: Record<string, CountryCode> = {
   "united arab emirates": "AE",
 };
 
-const DEFAULT_PHONE_COUNTRIES: CountryCode[] = ["US", "IN", "GB"];
-
 const PRESERVE_ACRONYMS = new Set([
   "LLC",
   "LLP",
@@ -238,6 +260,11 @@ const PRESERVE_ACRONYMS = new Set([
   "LED",
   "HD",
 ]);
+
+function isEmptyOrPlaceholder(value: string): boolean {
+  const collapsed = collapseWhitespace(value).toLowerCase();
+  return collapsed === "" || PLACEHOLDER_VALUES.has(collapsed);
+}
 
 function normalizeHeaderKey(header: string): string {
   return header
@@ -290,7 +317,6 @@ function scoreHeaderMatch(targetCol: string, sourceCol: string): number {
     )?.[1] ??
     [];
 
-  // Exact match against known synonyms (prioritize earlier/more specific synonyms)
   for (let i = 0; i < synonyms.length; i++) {
     const syn = normalizeHeaderKey(synonyms[i]);
     if (normSource === syn) {
@@ -298,7 +324,6 @@ function scoreHeaderMatch(targetCol: string, sourceCol: string): number {
     }
   }
 
-  // Substring or token containment against synonyms or target
   const sourceTokens = new Set(tokenizeHeader(sourceCol));
   const targetTokens = tokenizeHeader(targetCol);
 
@@ -364,7 +389,6 @@ function capitalizeWord(word: string, preserveAcronyms: boolean): string {
     return upper;
   }
 
-  // Handle hyphenated names/words like Marie-Claire
   if (word.includes("-")) {
     return word
       .split("-")
@@ -372,7 +396,6 @@ function capitalizeWord(word: string, preserveAcronyms: boolean): string {
       .join("-");
   }
 
-  // Handle apostrophes like O'Connor or D'Angelo
   if (word.includes("'")) {
     const parts = word.split("'");
     return parts
@@ -388,9 +411,12 @@ function capitalizeWord(word: string, preserveAcronyms: boolean): string {
 
   const lower = word.toLowerCase();
   if (lower === "gmbh") return "GmbH";
-  if (lower === "inc." || lower === "inc") return word.endsWith(".") ? "Inc." : "Inc";
-  if (lower === "ltd." || lower === "ltd") return word.endsWith(".") ? "Ltd." : "Ltd";
-  if (lower === "co." || lower === "co") return word.endsWith(".") ? "Co." : "Co";
+  if (lower === "inc." || lower === "inc")
+    return word.endsWith(".") ? "Inc." : "Inc";
+  if (lower === "ltd." || lower === "ltd")
+    return word.endsWith(".") ? "Ltd." : "Ltd";
+  if (lower === "co." || lower === "co")
+    return word.endsWith(".") ? "Co." : "Co";
 
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
@@ -400,8 +426,8 @@ export function toTitleCase(
   options: { preserveAcronyms?: boolean; replaceUnderscores?: boolean } = {}
 ): string {
   const { preserveAcronyms = true, replaceUnderscores = false } = options;
+  if (isEmptyOrPlaceholder(value)) return "";
   let cleaned = collapseWhitespace(value);
-  if (!cleaned) return "";
   if (replaceUnderscores) {
     cleaned = collapseWhitespace(cleaned.replace(/_/g, " "));
   }
@@ -432,21 +458,47 @@ export function splitFullName(fullName: string): {
   };
 }
 
+function isStrictEmail(email: string): boolean {
+  if (/\s/.test(email)) return false;
+  const parts = email.split("@");
+  if (parts.length !== 2) return false;
+
+  const [local, domain] = parts;
+  if (!local || !domain) return false;
+  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) {
+    return false;
+  }
+  if (!/^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)) {
+    return false;
+  }
+
+  if (domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) {
+    return false;
+  }
+  const labels = domain.split(".");
+  if (labels.length < 2) return false;
+  const tld = labels[labels.length - 1];
+  if (!/^[a-zA-Z]{2,}$/.test(tld)) return false;
+
+  return labels.every((label) => /^[a-zA-Z0-9-]+$/.test(label) && !label.startsWith("-") && !label.endsWith("-"));
+}
+
 export function cleanEmail(value: string): {
   email: string;
   isValid: boolean;
 } {
-  const email = collapseWhitespace(value).replace(/\s+/g, "").toLowerCase();
-  if (!email) {
+  if (isEmptyOrPlaceholder(value)) {
     return { email: "", isValid: true };
   }
-  return {
-    email,
-    isValid: EMAIL_REGEX.test(email),
-  };
+  const normalized = collapseWhitespace(value).replace(/\s+/g, "").toLowerCase();
+  if (!isStrictEmail(normalized)) {
+    return { email: "", isValid: false };
+  }
+  return { email: normalized, isValid: true };
 }
 
 export function resolveCountryCode(value: string): CountryCode | undefined {
+  if (isEmptyOrPlaceholder(value)) return undefined;
   const cleaned = collapseWhitespace(value)
     .toLowerCase()
     .replace(/[.,]+$/g, "");
@@ -460,7 +512,6 @@ export function resolveCountryCode(value: string): CountryCode | undefined {
     return upper;
   }
 
-  // Check if any known country name is contained inside a longer location string
   for (const [key, iso] of Object.entries(COUNTRY_NAME_TO_ISO)) {
     if (key.length >= 4 && cleaned.includes(key)) {
       return iso;
@@ -472,67 +523,110 @@ export function resolveCountryCode(value: string): CountryCode | undefined {
 
 export function normalizePhoneE164(
   rawPhone: string,
-  countryHint?: CountryCode
-): string {
+  countryHint?: CountryCode,
+  defaultCountry: DefaultPhoneCountry = "US"
+): {
+  phone: string;
+  isValid: boolean;
+  derivedCountry?: CountryCode;
+} {
+  if (isEmptyOrPlaceholder(rawPhone)) {
+    return { phone: "", isValid: true };
+  }
+
   let cleaned = collapseWhitespace(rawPhone);
-  if (!cleaned) return "";
+
+  // Reject bare extension strings like "ext. 402" or strings without enough digits
+  const digitsBeforeExt = cleaned
+    .replace(/\b(?:ext|extension|x)\.?\s*\d+$/i, "")
+    .replace(/\D/g, "");
+  if (digitsBeforeExt.length < 7) {
+    return { phone: "", isValid: false };
+  }
 
   // Convert international 00 prefix (e.g. 0049 30 901820) to +
   if (cleaned.startsWith("00") && cleaned.length > 4) {
     cleaned = `+${cleaned.slice(2)}`;
   }
 
-  // If number already starts with '+', parse internationally first
+  const acceptParsed = (parsed: PhoneNumber | undefined) =>
+    Boolean(parsed && (parsed.isValid() || parsed.isPossible()));
+
+  // 1. Explicit international prefix ('+')
   if (cleaned.startsWith("+")) {
     const parsedIntl = parsePhoneNumberFromString(cleaned);
-    if (parsedIntl && (parsedIntl.isValid() || parsedIntl.isPossible())) {
-      return parsedIntl.number;
+    if (acceptParsed(parsedIntl) && parsedIntl) {
+      const derived =
+        parsedIntl.country ??
+        (parsedIntl.countryCallingCode === "1" &&
+        (countryHint ||
+          defaultCountry === "US" ||
+          defaultCountry === "CA")
+          ? (countryHint ?? (defaultCountry as CountryCode))
+          : undefined);
+      return {
+        phone: parsedIntl.number,
+        isValid: true,
+        derivedCountry: derived,
+      };
+    }
+    return { phone: "", isValid: false };
+  }
+
+  // 2. Unprefixed local number: use per-row countryHint or explicit defaultCountry
+  const region =
+    countryHint ?? (defaultCountry !== "NONE" ? defaultCountry : undefined);
+
+  if (!region) {
+    // No country hint and strict "NONE" mode: try raw international digits (>= 11) only
+    const digitsOnly = digitsBeforeExt;
+    if (digitsOnly.length >= 11 && digitsOnly.length <= 15) {
+      const parsedPlus = parsePhoneNumberFromString(`+${digitsOnly}`);
+      if (acceptParsed(parsedPlus) && parsedPlus) {
+        return {
+          phone: parsedPlus.number,
+          isValid: true,
+          derivedCountry: parsedPlus.country,
+        };
+      }
+    }
+    return { phone: "", isValid: false };
+  }
+
+  const parsedRegional = parsePhoneNumberFromString(cleaned, region);
+  if (acceptParsed(parsedRegional) && parsedRegional) {
+    return {
+      phone: parsedRegional.number,
+      isValid: true,
+      derivedCountry: parsedRegional.country ?? region,
+    };
+  }
+
+  // Fallback for numbers written with country code but missing leading '+' (e.g. "44 20 7946 0958")
+  if (digitsBeforeExt.length >= 11 && digitsBeforeExt.length <= 15) {
+    const parsedPlus = parsePhoneNumberFromString(`+${digitsBeforeExt}`);
+    if (acceptParsed(parsedPlus) && parsedPlus) {
+      return {
+        phone: parsedPlus.number,
+        isValid: true,
+        derivedCountry: parsedPlus.country,
+      };
     }
   }
 
-  const candidateCountries: CountryCode[] = countryHint
-    ? [
-        countryHint,
-        ...DEFAULT_PHONE_COUNTRIES.filter((c) => c !== countryHint),
-      ]
-    : DEFAULT_PHONE_COUNTRIES;
-
-  // Try strict validity first across candidates
-  for (const country of candidateCountries) {
-    const parsed = parsePhoneNumberFromString(cleaned, country);
-    if (parsed && parsed.isValid()) {
-      return parsed.number;
-    }
-  }
-
-  // Fallback to isPossible() (handles fictional/test ranges like 555-01xx)
-  for (const country of candidateCountries) {
-    const parsed = parsePhoneNumberFromString(cleaned, country);
-    if (parsed && parsed.isPossible()) {
-      return parsed.number;
-    }
-  }
-
-  // Last resort: try raw digits with leading '+' if it looks like an international number with country code
-  const digitsOnly = cleaned.replace(/\D/g, "");
-  if (digitsOnly.length >= 11 && digitsOnly.length <= 15) {
-    const parsedWithPlus = parsePhoneNumberFromString(`+${digitsOnly}`);
-    if (
-      parsedWithPlus &&
-      (parsedWithPlus.isValid() || parsedWithPlus.isPossible())
-    ) {
-      return parsedWithPlus.number;
-    }
-  }
-
-  return cleaned;
+  return { phone: "", isValid: false };
 }
 
 function pad2(num: number): string {
   return String(num).padStart(2, "0");
 }
 
-function isValidCalendarDate(year: number, month: number, day: number): boolean {
+function isValidCalendarDate(
+  year: number,
+  month: number,
+  day: number
+): boolean {
+  if (!Number.isInteger(year) || year < 1900 || year > 2100) return false;
   if (month < 1 || month > 12 || day < 1 || day > 31) return false;
   const d = new Date(Date.UTC(year, month - 1, day));
   return (
@@ -542,11 +636,22 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
   );
 }
 
-export function standardizeDateIso(rawDate: string): string {
-  const cleaned = collapseWhitespace(rawDate);
-  if (!cleaned) return "";
+function expandTwoDigitYear(yearNum: number, rawYear: string): number {
+  if (rawYear.length === 4) return yearNum;
+  return yearNum < 70 ? 2000 + yearNum : 1900 + yearNum;
+}
 
-  // Match explicit YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD, or YYYY年MM月DD日 without timezone shifts
+export function standardizeDateIso(rawDate: string): {
+  date: string;
+  isValid: boolean;
+} {
+  if (isEmptyOrPlaceholder(rawDate)) {
+    return { date: "", isValid: true };
+  }
+
+  const cleaned = collapseWhitespace(rawDate);
+
+  // 1. Strict YYYY-MM-DD / YYYY.MM.DD / YYYY/MM/DD / YYYY年MM月DD日
   const isoLike = cleaned.match(
     /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/
   );
@@ -555,11 +660,38 @@ export function standardizeDateIso(rawDate: string): string {
     const month = Number(isoLike[2]);
     const day = Number(isoLike[3]);
     if (isValidCalendarDate(year, month, day)) {
-      return `${year}-${pad2(month)}-${pad2(day)}`;
+      return {
+        date: `${year}-${pad2(month)}-${pad2(day)}`,
+        isValid: true,
+      };
     }
+    return { date: "", isValid: false };
   }
 
-  // Try chrono-node US parser first, then GB parser (handles DD/MM/YYYY like 19/07/2026)
+  // 2. Strict MM/DD/YYYY or DD/MM/YYYY (reject impossible dates like 02/30/2026)
+  const slashOrDash = cleaned.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
+  if (slashOrDash) {
+    const first = Number(slashOrDash[1]);
+    const second = Number(slashOrDash[2]);
+    const year = expandTwoDigitYear(Number(slashOrDash[3]), slashOrDash[3]);
+
+    // Prefer MM/DD/YYYY if valid, else DD/MM/YYYY (e.g. 19/07/2026)
+    if (isValidCalendarDate(year, first, second)) {
+      return {
+        date: `${year}-${pad2(first)}-${pad2(second)}`,
+        isValid: true,
+      };
+    }
+    if (isValidCalendarDate(year, second, first)) {
+      return {
+        date: `${year}-${pad2(second)}-${pad2(first)}`,
+        isValid: true,
+      };
+    }
+    return { date: "", isValid: false };
+  }
+
+  // 3. Natural language dates via chrono-node (e.g. "May 14 2026", "July 19th 2026")
   const usResults = chrono.parse(cleaned);
   const gbResults = usResults.length === 0 ? chrono.en.GB.parse(cleaned) : [];
   const match = usResults[0] ?? gbResults[0];
@@ -570,12 +702,15 @@ export function standardizeDateIso(rawDate: string): string {
     const day = match.start.get("day");
     if (year != null && month != null && day != null) {
       if (isValidCalendarDate(year, month, day)) {
-        return `${year}-${pad2(month)}-${pad2(day)}`;
+        return {
+          date: `${year}-${pad2(month)}-${pad2(day)}`,
+          isValid: true,
+        };
       }
     }
   }
 
-  return cleaned;
+  return { date: "", isValid: false };
 }
 
 function inferColumnRole(
@@ -702,13 +837,14 @@ function extractRowCountryHint(
 
 /**
  * Pure client-side CSV cleaner supporting fuzzy header mapping, name splitting,
- * email validation, E.164 phone normalization, ISO date standardization, and deduplication.
+ * strict email/date/phone validation, E.164 phone normalization, and deduplication.
  */
 export function cleanCsvData({
   rows,
   targetColumns,
   columnMapping,
   deduplicate = false,
+  defaultCountry = "US",
 }: CleanCsvOptions): CleanCsvResult {
   const startedAt =
     typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -717,7 +853,6 @@ export function cleanCsvData({
   const effectiveMapping =
     columnMapping ?? autoMapHeaders(sourceColumns, targetColumns);
 
-  // Detect if first_name and last_name share the same source column (or map to a full-name column)
   const firstNameTarget = targetColumns.find(
     (c) => inferColumnRole(c) === "first_name"
   );
@@ -735,6 +870,8 @@ export function cleanCsvData({
   const sourceRowsKept: CsvRow[] = [];
   const rowFlags: Record<number, RowValidationFlags> = {};
   let invalidEmailCount = 0;
+  let invalidPhoneCount = 0;
+  let invalidDateCount = 0;
   let duplicatesRemoved = 0;
 
   const seenEmails = new Set<string>();
@@ -747,14 +884,17 @@ export function cleanCsvData({
       effectiveMapping
     );
     const cleanedRow: CsvRow = {};
-    const invalidEmailColumns: string[] = [];
+    const cellIssues: RowValidationFlags = {};
+    let derivedPhoneCountry: CountryCode | undefined;
 
     for (const targetCol of targetColumns) {
       const sourceCol = effectiveMapping[targetCol];
       const rawValue = sourceCol ? (row[sourceCol] ?? "") : "";
       const role = inferColumnRole(targetCol);
 
-      let nextValue = collapseWhitespace(rawValue);
+      let nextValue = isEmptyOrPlaceholder(rawValue)
+        ? ""
+        : collapseWhitespace(rawValue);
 
       switch (role) {
         case "first_name": {
@@ -790,63 +930,107 @@ export function cleanCsvData({
           const emailRes = cleanEmail(rawValue);
           nextValue = emailRes.email;
           if (!emailRes.isValid) {
-            invalidEmailColumns.push(targetCol);
+            cellIssues[targetCol] = {
+              reason: "invalid_email",
+              rawValue: collapseWhitespace(rawValue),
+            };
           }
           break;
         }
         case "phone": {
-          nextValue = normalizePhoneE164(rawValue, countryHint);
+          const phoneRes = normalizePhoneE164(
+            rawValue,
+            countryHint,
+            defaultCountry
+          );
+          nextValue = phoneRes.phone;
+          if (phoneRes.derivedCountry) {
+            derivedPhoneCountry = phoneRes.derivedCountry;
+          }
+          if (!phoneRes.isValid) {
+            cellIssues[targetCol] = {
+              reason: "invalid_phone",
+              rawValue: collapseWhitespace(rawValue),
+            };
+          }
           break;
         }
         case "date": {
-          nextValue = standardizeDateIso(rawValue);
+          const dateRes = standardizeDateIso(rawValue);
+          nextValue = dateRes.date;
+          if (!dateRes.isValid) {
+            cellIssues[targetCol] = {
+              reason: "invalid_date",
+              rawValue: collapseWhitespace(rawValue),
+            };
+          }
           break;
         }
         case "country_code": {
-          const resolved = resolveCountryCode(rawValue);
-          nextValue = resolved ?? nextValue.toUpperCase();
+          if (isEmptyOrPlaceholder(rawValue)) {
+            nextValue = "";
+          } else {
+            const resolved = resolveCountryCode(rawValue);
+            nextValue = resolved ?? nextValue.toUpperCase();
+          }
           break;
         }
         case "company":
-        case "title": {
-          nextValue = toTitleCase(rawValue, { preserveAcronyms: true });
-          break;
-        }
+        case "title":
         case "category": {
           nextValue = toTitleCase(rawValue, { preserveAcronyms: true });
           break;
         }
         case "sku": {
-          nextValue = collapseWhitespace(rawValue)
-            .replace(/\s+/g, "-")
-            .toUpperCase();
+          nextValue = isEmptyOrPlaceholder(rawValue)
+            ? ""
+            : collapseWhitespace(rawValue).replace(/\s+/g, "-").toUpperCase();
           break;
         }
         case "price": {
-          const numeric = rawValue.replace(/[^0-9.-]/g, "");
-          const parsed = Number(numeric);
-          nextValue =
-            numeric !== "" && Number.isFinite(parsed)
-              ? parsed.toFixed(2)
-              : collapseWhitespace(rawValue);
+          if (isEmptyOrPlaceholder(rawValue)) {
+            nextValue = "";
+          } else {
+            const numeric = rawValue.replace(/[^0-9.-]/g, "");
+            const parsed = Number(numeric);
+            nextValue =
+              numeric !== "" && Number.isFinite(parsed)
+                ? parsed.toFixed(2)
+                : collapseWhitespace(rawValue);
+          }
           break;
         }
         case "tags": {
-          nextValue = rawValue
-            .split(",")
-            .map((t) => collapseWhitespace(t).toLowerCase())
-            .filter(Boolean)
-            .join(", ");
+          nextValue = isEmptyOrPlaceholder(rawValue)
+            ? ""
+            : rawValue
+                .split(",")
+                .map((t) => collapseWhitespace(t).toLowerCase())
+                .filter(Boolean)
+                .join(", ");
           break;
         }
         case "text":
         default: {
-          nextValue = collapseWhitespace(rawValue);
+          nextValue = isEmptyOrPlaceholder(rawValue)
+            ? ""
+            : collapseWhitespace(rawValue);
           break;
         }
       }
 
       cleanedRow[targetCol] = nextValue;
+    }
+
+    // Derive empty country_code from parsed phone country when available
+    for (const targetCol of targetColumns) {
+      if (
+        inferColumnRole(targetCol) === "country_code" &&
+        !cleanedRow[targetCol] &&
+        derivedPhoneCountry
+      ) {
+        cleanedRow[targetCol] = derivedPhoneCountry;
+      }
     }
 
     if (deduplicate) {
@@ -872,9 +1056,14 @@ export function cleanCsvData({
     }
 
     const rowIdx = cleanedRows.length;
-    if (invalidEmailColumns.length > 0) {
-      rowFlags[rowIdx] = { invalidEmailColumns };
-      invalidEmailCount += invalidEmailColumns.length;
+    const issueEntries = Object.values(cellIssues);
+    if (issueEntries.length > 0) {
+      rowFlags[rowIdx] = cellIssues;
+      for (const issue of issueEntries) {
+        if (issue.reason === "invalid_email") invalidEmailCount++;
+        if (issue.reason === "invalid_phone") invalidPhoneCount++;
+        if (issue.reason === "invalid_date") invalidDateCount++;
+      }
     }
 
     cleanedRows.push(cleanedRow);
@@ -891,6 +1080,8 @@ export function cleanCsvData({
     columnMapping: effectiveMapping,
     duplicatesRemoved,
     invalidEmailCount,
+    invalidPhoneCount,
+    invalidDateCount,
     rowFlags,
     durationMs: Math.max(1, Math.round(finishedAt - startedAt)),
   };

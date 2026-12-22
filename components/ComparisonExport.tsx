@@ -20,6 +20,8 @@ interface ComparisonExportProps {
   cleanedColumns: string[];
   duplicatesRemoved: number;
   invalidEmailCount: number;
+  invalidPhoneCount: number;
+  invalidDateCount: number;
   durationMs: number;
   rowFlags: Record<number, RowValidationFlags>;
 }
@@ -36,6 +38,8 @@ export function ComparisonExport({
   cleanedColumns,
   duplicatesRemoved,
   invalidEmailCount,
+  invalidPhoneCount,
+  invalidDateCount,
   durationMs,
   rowFlags,
 }: ComparisonExportProps) {
@@ -74,9 +78,7 @@ export function ComparisonExport({
     <div className="flex flex-col rounded-xl border border-zinc-200 bg-white">
       <div className="flex flex-col justify-between gap-3 border-b border-zinc-200 px-4 py-3 sm:flex-row sm:items-center">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          <span className="font-semibold text-zinc-900">
-            Cleaned Output
-          </span>
+          <span className="font-semibold text-zinc-900">Cleaned Output</span>
           <span className="text-zinc-300">•</span>
           <span className="font-mono text-zinc-600 tabular-nums">
             {cleanedRows.length.toLocaleString()} rows
@@ -99,7 +101,25 @@ export function ComparisonExport({
               <span className="text-zinc-300">•</span>
               <span className="font-medium text-rose-700 tabular-nums">
                 {invalidEmailCount} invalid email
-                {invalidEmailCount === 1 ? "" : "s"}
+                {invalidEmailCount === 1 ? "" : "s"} cleared
+              </span>
+            </>
+          )}
+          {invalidPhoneCount > 0 && (
+            <>
+              <span className="text-zinc-300">•</span>
+              <span className="font-medium text-rose-700 tabular-nums">
+                {invalidPhoneCount} invalid phone
+                {invalidPhoneCount === 1 ? "" : "s"} cleared
+              </span>
+            </>
+          )}
+          {invalidDateCount > 0 && (
+            <>
+              <span className="text-zinc-300">•</span>
+              <span className="font-medium text-rose-700 tabular-nums">
+                {invalidDateCount} invalid date
+                {invalidDateCount === 1 ? "" : "s"} cleared
               </span>
             </>
           )}
