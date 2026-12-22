@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "CleanSheet AI — Instant Client-Side CSV Standardizer",
+  title: "CleanSheet — Client-Side CSV Standardizer",
   description:
     "Convert messy CSV files into clean, standardized schemas 100% in your browser using pure TypeScript.",
 };
