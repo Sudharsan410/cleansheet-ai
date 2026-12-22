@@ -1,67 +1,253 @@
-import Image from "next/image";
+"use client";
+
+import { useMemo, useState } from "react";
+import { Header } from "@/components/Header";
+import { CsvUploader, parseSampleCsv } from "@/components/CsvUploader";
+import { SchemaSelector } from "@/components/SchemaSelector";
+import { CleanControls } from "@/components/CleanControls";
+import { ComparisonExport } from "@/components/ComparisonExport";
+import { DataTable } from "@/components/DataTable";
+import {
+  autoMapHeaders,
+  cleanCsvData,
+  type RowValidationFlags,
+} from "@/lib/csvCleaner";
+import {
+  SCHEMA_PRESETS,
+  type CsvRow,
+  type SchemaPresetId,
+} from "@/lib/types";
 
 export default function Home() {
+  const [rawRows, setRawRows] = useState<CsvRow[]>([]);
+  const [rawColumns, setRawColumns] = useState<string[]>([]);
+  const [fileName, setFileName] = useState<string | null>(null);
+
+  const [selectedPreset, setSelectedPreset] = useState<SchemaPresetId>("crm");
+  const [customColumnsInput, setCustomColumnsInput] = useState<string>(
+    "full_name, email, phone_e164, company, signup_date_iso, country_code"
+  );
+  const [manualMappingOverrides, setManualMappingOverrides] = useState<
+    Record<string, string>
+  >({});
+  const [deduplicate, setDeduplicate] = useState<boolean>(true);
+
+  const [cleanedRows, setCleanedRows] = useState<CsvRow[]>([]);
+  const [cleanedColumns, setCleanedColumns] = useState<string[]>([]);
+  const [comparedRawRows, setComparedRawRows] = useState<CsvRow[]>([]);
+  const [rowFlags, setRowFlags] = useState<Record<number, RowValidationFlags>>(
+    {}
+  );
+  const [lastStats, setLastStats] = useState<{
+    cleanedCount: number;
+    duplicatesRemoved: number;
+    invalidEmailCount: number;
+    durationMs: number;
+  } | null>(null);
+
+  const activeTargetColumns = useMemo(() => {
+    if (selectedPreset === "custom") {
+      return Array.from(
+        new Set(
+          customColumnsInput
+            .split(",")
+            .map((c) => c.trim())
+            .filter(Boolean)
+        )
+      );
+    }
+
+    const preset = SCHEMA_PRESETS.find((p) => p.id === selectedPreset);
+    return preset ? preset.columns : [];
+  }, [selectedPreset, customColumnsInput]);
+
+  const autoMappedColumns = useMemo(
+    () => autoMapHeaders(rawColumns, activeTargetColumns),
+    [rawColumns, activeTargetColumns]
+  );
+
+  const effectiveColumnMapping = useMemo(() => {
+    const merged: Record<string, string> = {};
+    for (const targetCol of activeTargetColumns) {
+      if (targetCol in manualMappingOverrides) {
+        merged[targetCol] = manualMappingOverrides[targetCol];
+      } else {
+        merged[targetCol] = autoMappedColumns[targetCol] ?? "";
+      }
+    }
+    return merged;
+  }, [activeTargetColumns, autoMappedColumns, manualMappingOverrides]);
+
+  const resetResults = () => {
+    setCleanedRows([]);
+    setCleanedColumns([]);
+    setComparedRawRows([]);
+    setRowFlags({});
+    setLastStats(null);
+  };
+
+  const handleDataLoaded = (
+    rows: CsvRow[],
+    columns: string[],
+    sourceName: string
+  ) => {
+    setRawRows(rows);
+    setRawColumns(columns);
+    setFileName(sourceName);
+    setManualMappingOverrides({});
+    resetResults();
+  };
+
+  const handleClear = () => {
+    setRawRows([]);
+    setRawColumns([]);
+    setFileName(null);
+    setManualMappingOverrides({});
+    resetResults();
+  };
+
+  const handleSelectPreset = (preset: SchemaPresetId) => {
+    setSelectedPreset(preset);
+    setManualMappingOverrides({});
+    resetResults();
+  };
+
+  const handleChangeColumnMapping = (
+    targetColumn: string,
+    sourceColumn: string
+  ) => {
+    setManualMappingOverrides((prev) => ({
+      ...prev,
+      [targetColumn]: sourceColumn,
+    }));
+  };
+
+  const handleResetAutoMapping = () => {
+    setManualMappingOverrides({});
+  };
+
+  const handleStartCleaning = () => {
+    if (rawRows.length === 0 || activeTargetColumns.length === 0) return;
+
+    const result = cleanCsvData({
+      rows: rawRows,
+      targetColumns: activeTargetColumns,
+      columnMapping: effectiveColumnMapping,
+      deduplicate,
+    });
+
+    setCleanedRows(result.cleanedRows);
+    setCleanedColumns(result.targetColumns);
+    setComparedRawRows(result.sourceRowsKept);
+    setRowFlags(result.rowFlags);
+    setLastStats({
+      cleanedCount: result.cleanedRows.length,
+      duplicatesRemoved: result.duplicatesRemoved,
+      invalidEmailCount: result.invalidEmailCount,
+      durationMs: result.durationMs,
+    });
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
+    <div className="flex min-h-screen flex-col bg-[#f6f7f9]">
+      <Header
+        fileName={fileName}
+        rowCount={rawRows.length}
+        columnCount={rawColumns.length}
+        onLoadSample={() => parseSampleCsv(handleDataLoaded)}
+      />
+
+      <main className="mx-auto w-full max-w-[1480px] flex-1 px-4 py-5 sm:px-6">
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[340px_minmax(0,1fr)] xl:grid-cols-[360px_minmax(0,1fr)]">
+          <aside className="rounded-xl border border-zinc-200 bg-white p-4 lg:sticky lg:top-[68px]">
+            <CsvUploader
+              rawRows={rawRows}
+              rawColumns={rawColumns}
+              fileName={fileName}
+              variant="rail"
+              onDataLoaded={handleDataLoaded}
+              onClear={handleClear}
             />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+            <SchemaSelector
+              selectedPreset={selectedPreset}
+              onSelectPreset={handleSelectPreset}
+              customColumnsInput={customColumnsInput}
+              onCustomColumnsInputChange={(val) => {
+                setCustomColumnsInput(val);
+                resetResults();
+              }}
+              activeTargetColumns={activeTargetColumns}
+              rawColumns={rawColumns}
+              columnMapping={effectiveColumnMapping}
+              onChangeColumnMapping={handleChangeColumnMapping}
+              onResetAutoMapping={handleResetAutoMapping}
+            />
+
+            <CleanControls
+              totalRawRows={rawRows.length}
+              targetColumnCount={activeTargetColumns.length}
+              deduplicate={deduplicate}
+              onDeduplicateChange={setDeduplicate}
+              onStartCleaning={handleStartCleaning}
+            />
+          </aside>
+
+          <section className="min-w-0">
+            {rawRows.length === 0 ? (
+              <CsvUploader
+                rawRows={rawRows}
+                rawColumns={rawColumns}
+                fileName={fileName}
+                variant="canvas"
+                onDataLoaded={handleDataLoaded}
+                onClear={handleClear}
+              />
+            ) : cleanedRows.length === 0 ? (
+              <div className="rounded-xl border border-zinc-200 bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-4 py-3">
+                  <div className="flex items-center gap-2.5 text-xs">
+                    <span className="font-semibold text-zinc-900">
+                      Raw Input Preview
+                    </span>
+                    <span className="text-zinc-300">•</span>
+                    <span className="font-mono text-zinc-500 tabular-nums">
+                      showing {Math.min(50, rawRows.length)} of{" "}
+                      {rawRows.length.toLocaleString()} rows
+                    </span>
+                  </div>
+
+                  <span className="text-xs text-zinc-500">
+                    Review column mappings on the left, then click{" "}
+                    <span className="font-medium text-zinc-800">
+                      Clean &amp; Standardize CSV
+                    </span>
+                    .
+                  </span>
+                </div>
+
+                <div className="p-4">
+                  <DataTable
+                    columns={rawColumns}
+                    rows={rawRows}
+                    maxRows={50}
+                    variant="raw"
+                  />
+                </div>
+              </div>
+            ) : (
+              <ComparisonExport
+                originalRows={comparedRawRows}
+                originalColumns={rawColumns}
+                cleanedRows={cleanedRows}
+                cleanedColumns={cleanedColumns}
+                duplicatesRemoved={lastStats?.duplicatesRemoved ?? 0}
+                invalidEmailCount={lastStats?.invalidEmailCount ?? 0}
+                durationMs={lastStats?.durationMs ?? 0}
+                rowFlags={rowFlags}
+              />
+            )}
+          </section>
         </div>
       </main>
     </div>
